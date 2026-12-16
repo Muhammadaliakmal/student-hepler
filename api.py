@@ -5,13 +5,15 @@ import secrets
 import hmac
 import os
 import threading
+import time
 import uuid
+from collections import deque
 from contextlib import contextmanager
 from functools import lru_cache
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from agent import build_chat_agent, build_study_plan_agent, extract_text_response, make_thread_config
 from config import get_settings
@@ -23,6 +25,8 @@ from schemas import StudyPlan
 app = FastAPI(title="Student Helper API")
 _sessions: dict[str, threading.Lock] = {}
 _sessions_lock = threading.Lock()
+_request_times: deque[float] = deque()
+_rate_lock = threading.Lock()
 
 
 @app.middleware("http")
@@ -33,39 +37,14 @@ async def authenticate(request: Request, call_next):
     if key and not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {key}"):
         return JSONResponse({"detail": "Unauthorized."}, status_code=401)
     if os.getenv("VERCEL"):
-        try:
-            client = redis_client()
-            count = client.eval(
-                "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n",
-                1, "student-helper:global-rate",
-            )
-        except Exception:
-            return JSONResponse({"detail": "Backend storage is unavailable."}, status_code=503)
-        if count > 60:
-            return JSONResponse({"detail": "Too many requests. Please try again later."}, status_code=429)
+        now = time.monotonic()
+        with _rate_lock:
+            while _request_times and _request_times[0] <= now - 60:
+                _request_times.popleft()
+            if len(_request_times) >= 60:
+                return JSONResponse({"detail": "Too many requests. Please try again later."}, status_code=429)
+            _request_times.append(now)
     return await call_next(request)
-
-
-@lru_cache(maxsize=1)
-def redis_client():
-    url = os.getenv("REDIS_URL")
-    if not url:
-        if os.getenv("VERCEL"):
-            raise RuntimeError("REDIS_URL is required on Vercel")
-        return None
-    import redis
-    return redis.Redis.from_url(url, socket_connect_timeout=5, socket_timeout=5)
-
-
-@lru_cache(maxsize=1)
-def redis_checkpointer():
-    client = redis_client()
-    if client is None:
-        return None
-    from langgraph.checkpoint.redis import RedisSaver
-    saver = RedisSaver(redis_client=client, ttl={"default_ttl": 1440, "refresh_on_read": True})
-    saver.setup()
-    return saver
 
 
 class RequestModel(BaseModel):
@@ -88,19 +67,11 @@ class PlanRequest(RequestModel):
 @lru_cache(maxsize=1)
 def get_agents():
     settings = get_settings()
-    return build_chat_agent(checkpointer=redis_checkpointer(), model_name=settings.model_name), build_study_plan_agent(model_name=settings.model_name)
+    return build_chat_agent(model_name=settings.model_name), build_study_plan_agent(model_name=settings.model_name)
 
 
 @contextmanager
 def session_lock(session_id: str):
-    client = redis_client()
-    if client is not None:
-        key = f"student-helper:session:{session_id}"
-        if not client.expire(key, 86400):
-            raise HTTPException(status_code=404, detail="Session expired. Start a new conversation.")
-        with client.lock(f"student-helper:lock:{session_id}", timeout=300, blocking_timeout=5):
-            yield
-        return
     with _sessions_lock:
         lock = _sessions.get(session_id)
     if lock is None:
@@ -117,12 +88,8 @@ def health():
 @app.post("/session")
 def create_session():
     token = secrets.token_urlsafe(32)
-    client = redis_client()
-    if client is not None:
-        client.set(f"student-helper:session:{token}", "1", ex=86400)
-    else:
-        with _sessions_lock:
-            _sessions[token] = threading.Lock()
+    with _sessions_lock:
+        _sessions[token] = threading.Lock()
     return {"session_id": token}
 
 

@@ -157,8 +157,7 @@ streamlit run streamlit_app.py
 
 Open `http://localhost:8501`. The backend reads `.env`; the UI connects to
 `http://127.0.0.1:8000` by default. Set `BACKEND_URL` on the Streamlit host
-when the backend runs elsewhere. Local conversation memory is lost on backend
-restart unless `REDIS_URL` is configured.
+when the backend runs elsewhere. Conversation memory is lost on backend restart.
 
 ### 6. Run tests
 
@@ -179,8 +178,9 @@ The default suite is deterministic and does **not** need an API key: tools, sett
 ## Deployment
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for Vercel backend and Streamlit hosting
-instructions. Vercel requires a compatible Redis service for shared state and
-a backend secret; the Streamlit UI must be hosted separately.
+instructions. The backend requires a shared secret on Vercel; the Streamlit UI
+must be hosted separately. In-memory sessions are not shared across Vercel
+instances, so chat sessions may stop working or lose memory between requests.
 
 ## CLI commands
 
@@ -293,15 +293,15 @@ Assistant: I don't know your name yet. Could you tell me?
 
 ## Memory note (important)
 
-The CLI and local backend use `InMemorySaver` by default. That means:
+The CLI and backend use `InMemorySaver`. That means:
 
 - memory is stored only in the current Python process,
 - memory is temporary,
 - memory is lost when the app restarts,
 - memory is not shared across different processes.
 
-For the backend, configuring `REDIS_URL` enables shared Redis-backed checkpoints
-and sessions with a 24-hour inactivity expiry; see [DEPLOYMENT.md](DEPLOYMENT.md).
+On Vercel, a later request may reach a different process and fail to find its
+session. Use a persistent Python host if reliable conversation memory is needed.
 
 ## Sample data
 

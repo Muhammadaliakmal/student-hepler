@@ -4,52 +4,30 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
 import api
+from guardrails import GuardrailError
 
 
 def test_backend_authentication_fails_closed_on_vercel(monkeypatch):
+    api._request_times.clear()
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.delenv("BACKEND_API_KEY", raising=False)
     client = TestClient(api.app)
     assert client.get("/health").status_code == 503
     monkeypatch.setenv("BACKEND_API_KEY", "test-key")
     assert client.get("/health").status_code == 401
-    class FakeRateStore:
-        def eval(self, *args):
-            return 1
-    monkeypatch.setattr(api, "redis_client", lambda: FakeRateStore())
     assert client.get("/health", headers={"Authorization": "Bearer test-key"}).status_code == 200
-    monkeypatch.setattr(api, "redis_client", lambda: None)
-    assert client.get("/health", headers={"Authorization": "Bearer test-key"}).status_code == 503
-    class OverLimit:
-        def eval(self, *args):
-            return 61
-    monkeypatch.setattr(api, "redis_client", lambda: OverLimit())
+    for _ in range(59):
+        assert client.get("/health", headers={"Authorization": "Bearer test-key"}).status_code == 200
     assert client.get("/health", headers={"Authorization": "Bearer test-key"}).status_code == 429
+    api._request_times.clear()
 
 
-def test_redis_sessions_use_shared_store_and_lock(monkeypatch):
-    from contextlib import contextmanager
-    class FakeRedis:
-        def __init__(self):
-            self.data = {}
-            self.locked = []
-        def set(self, key, value, ex):
-            self.data[key] = value
-        def expire(self, key, seconds):
-            return key in self.data
-        @contextmanager
-        def lock(self, key, timeout, blocking_timeout):
-            self.locked.append(key)
-            yield
-    store = FakeRedis()
-    monkeypatch.setattr(api, "redis_client", lambda: store)
+def test_in_memory_sessions_are_isolated(monkeypatch):
     monkeypatch.setattr(api, "get_agents", lambda: (FakeChat(), None))
     client = TestClient(api.app)
     token = client.post("/session").json()["session_id"]
     assert client.post("/chat", json={"session_id": token, "message": "Hi"}).status_code == 200
-    assert store.locked == [f"student-helper:lock:{token}"]
     assert client.post("/chat", json={"session_id": "x" * 43, "message": "Hi"}).status_code == 404
-from guardrails import GuardrailError
 
 
 class FakeChat:
