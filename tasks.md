@@ -232,6 +232,35 @@ Parallel-safe: T1.2/T1.3/T1.4 · T5.* once T3 green · README draft after P2.
 
 ---
 
+## P7 — Streamlit web UI (added after v1)
+
+### `[x] T7.1` Share conversation and plan logic
+- **Depends on:** T6.1
+- **Acceptance:** thread IDs, chat-context extraction, tool-call collection, plan request, and Markdown rendering live in `conversation.py` / `plan_helpers.py`; CLI behavior unchanged.
+- **Verify:** `pytest -q` (existing CLI/memory tests still pass).
+- **Files:** `conversation.py`, `plan_helpers.py`, `main.py`.
+
+### `[x] T7.2` Build the Streamlit app
+- **Depends on:** T7.1
+- **Acceptance:** chat with tool captions, new conversation, plan form (subject/days/hours/constraints), plan + JSON + download; secrets bridged from `st.secrets`; missing config shows a clear message.
+- **Verify:** `streamlit run streamlit_app.py` + Streamlit agent API load/reset/form validation.
+- **Files:** `streamlit_app.py`, `requirements.txt`, `.streamlit/secrets.toml.example`.
+
+### `[x] T7.3` Web UI tests
+- **Depends on:** T7.2
+- **Acceptance:** helper tests plus an `AppTest` smoke test that builds the app with a fake key and no network calls.
+- **Verify:** `pytest -q` — **36 passed, 3 deselected**.
+- **Files:** `tests/test_streamlit_app.py`.
+
+### `[ ] T7.4` Deploy to Streamlit Community Cloud
+- **Depends on:** T7.2, T7.3
+- **Acceptance:** public app URL backed by `Muhammadaliakmal/student-hepler` with `OPENAI_API_KEY` and `MODEL_NAME` in Secrets.
+- **Verify:** open the deployed URL and run Q1/Q5.
+- **Files:** none.
+- **Notes:** Code and docs are ready; deployment requires the owner's GitHub OAuth in the Streamlit Cloud browser UI.
+
+---
+
 ## Acceptance tracker (Q1–Q8)
 
 | # | Behavior | Task(s) | Verified |
@@ -276,3 +305,7 @@ Parallel-safe: T1.2/T1.3/T1.4 · T5.* once T3 green · README draft after P2.
 - T6.3 implemented: `tests/test_integration_live.py` + `pytest.ini` (marker `integration`, excluded by default).
 - `pytest -q` — **30 passed, 3 deselected** (adds the console-encoding regression test).
 - `pytest -m integration -q` — **3 passed, 29 deselected** against the live key.
+- **2026-12-16 (Streamlit UI)** — added `streamlit_app.py` plus shared `conversation.py` and `plan_helpers.py`; CLI refactored onto the shared helpers with no behavior change.
+- Streamlit runtime check (agent API, port 8765): app loaded `ready` with no console warnings; "New conversation" trigger reset the thread; an empty-subject plan submit rendered the inline validation error without calling the model.
+- `pytest -q` — **36 passed, 3 deselected**.
+- Deployment pending: Streamlit Community Cloud requires the repo owner's browser OAuth; repo, `requirements.txt` (`streamlit>=1.68`), and secrets template are ready.

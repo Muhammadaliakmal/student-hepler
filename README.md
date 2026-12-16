@@ -42,6 +42,9 @@ flowchart LR
 4. **CLI (`main.py`)**  
    A simple terminal app for chatting, creating plans (`/plan`), resetting memory (`/reset`), and exiting (`/exit`).
 
+5. **Web UI (`streamlit_app.py`)**  
+   A browser version of the same agent: chat with tool-use captions, a study-plan form, JSON download, and per-browser-session memory. It reuses `agent.py`, `conversation.py`, and `plan_helpers.py`, so the CLI and web app share one implementation.
+
 ## Implementation stages (beginner-friendly)
 
 1. **Step 1 — Tools:** implement and test the three tool functions first.
@@ -53,13 +56,18 @@ flowchart LR
 
 ```text
 student-helper-agent/
+├── streamlit_app.py       # Streamlit web UI (deployable)
 ├── main.py                # CLI chat app
 ├── agent.py               # Agent builders (chat + structured plan)
+├── conversation.py        # Shared thread/context/message helpers
+├── plan_helpers.py        # Shared plan request + Markdown rendering
 ├── tools.py               # @tool functions and sample data
 ├── schemas.py             # Pydantic StudyPlan models
 ├── config.py              # .env/settings loading
 ├── requirements.txt       # Python dependencies
 ├── .env.example           # Environment variable template
+├── .streamlit/
+│   └── secrets.toml.example # Streamlit secrets template
 ├── .gitignore             # Keeps secrets/caches out of git
 ├── README.md              # This file
 ├── pytest.ini             # Test config (integration marker excluded by default)
@@ -70,6 +78,7 @@ student-helper-agent/
     ├── test_memory.py     # Mocked memory/tool-routing tests
     ├── test_study_plan.py # Schema + structured plan tests
     ├── test_cli.py        # Console-encoding regression test
+    ├── test_streamlit_app.py # Web UI + shared helper tests
     └── test_integration_live.py # Opt-in real-model tests
 ```
 
@@ -128,19 +137,28 @@ Notes:
 - Never commit your real `.env` file.
 - **Environment variables already set in your shell take precedence over `.env`.** Check for an existing `MODEL_NAME` (PowerShell: `$env:MODEL_NAME`, macOS/Linux: `echo $MODEL_NAME`) and unset it if it points at a different provider/model.
 
-### 4. Run the app
+### 4. Run the CLI
 
 ```bash
 python main.py
 ```
 
-### 5. Run tests
+### 5. Run the web app locally
+
+```bash
+streamlit run streamlit_app.py
+```
+
+Streamlit opens `http://localhost:8501`. The app reads the same `.env` file as the CLI.
+You can also put secrets in `.streamlit/secrets.toml` (copy `.streamlit/secrets.toml.example`).
+
+### 6. Run tests
 
 ```bash
 pytest
 ```
 
-The default suite is deterministic and does **not** need an API key: tools, settings validation, schema validation, memory isolation, tool routing, structured plan generation, CLI plan rendering, and console encoding are all covered with a fake chat model.
+The default suite is deterministic and does **not** need an API key: tools, settings validation, schema validation, memory isolation, tool routing, structured plan generation, CLI plan rendering, console encoding, and the Streamlit UI (via `AppTest`) are all covered with a fake chat model.
 
 > Live-model tests are opt-in. They call the real provider, cost tokens, and are excluded from the default run:
 >
@@ -148,7 +166,36 @@ The default suite is deterministic and does **not** need an API key: tools, sett
 > pytest -m integration
 > ```
 >
-> They skip automatically when no real `OPENAI_API_KEY` is configured. Last verified run with `openai:gpt-5.5`: **30 passed, 3 deselected** for the default suite, and **3 passed** for `-m integration`.
+> They skip automatically when no real `OPENAI_API_KEY` is configured. Last verified run with `openai:gpt-5.5`: **36 passed, 3 deselected** for the default suite, and **3 passed** for `-m integration`.
+
+## Deploy the web app (Streamlit Community Cloud)
+
+The repo is ready to deploy: `streamlit_app.py` is the entry point and `requirements.txt` pins the dependencies.
+
+1. Open [share.streamlit.io](https://share.streamlit.io) and sign in with GitHub as **Muhammadaliakmal**.
+2. Choose **Create app** (or use the direct deploy link below).
+3. Select repository `Muhammadaliakmal/student-hepler`, branch `main`, main file `streamlit_app.py`.
+4. Open **Advanced settings → Secrets** and paste:
+
+   ```toml
+   OPENAI_API_KEY = "your_real_key"
+   MODEL_NAME = "openai:gpt-5.5"
+   ```
+
+5. Click **Deploy**. The first build takes a few minutes.
+
+Direct link after signing in:
+
+```text
+https://share.streamlit.io/deploy?repository=Muhammadaliakmal/student-hepler&branch=main&mainModule=streamlit_app.py
+```
+
+Notes for the deployed app:
+
+- `streamlit_app.py` copies `st.secrets` into environment variables at startup, so the same code works locally and in the cloud.
+- Memory is still process-local: each browser session gets its own `thread_id`, and a reboot or **New conversation** clears it.
+- The app is public unless you restrict access in the Streamlit Cloud settings.
+- Never put the key in the repo; only in the Secrets editor.
 
 ## CLI commands
 

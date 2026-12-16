@@ -16,8 +16,6 @@ import sys
 import uuid
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-
 from agent import (
     build_chat_agent,
     build_checkpointer,
@@ -26,6 +24,8 @@ from agent import (
     make_thread_config,
 )
 from config import get_settings
+from conversation import get_relevant_context, new_thread_id
+from plan_helpers import build_plan_request
 from schemas import StudyPlan
 
 
@@ -44,11 +44,6 @@ def configure_console() -> None:
             reconfigure(encoding="utf-8", errors="replace")
         except (ValueError, OSError):  # pragma: no cover - unusual stream types
             pass
-
-
-def new_thread_id() -> str:
-    """Generate a unique thread/session ID."""
-    return f"student-{uuid.uuid4().hex[:8]}"
 
 
 def print_banner(thread_id: str) -> None:
@@ -90,63 +85,6 @@ def format_study_plan(plan: StudyPlan) -> str:
     lines.append(json.dumps(plan.model_dump(), indent=2))
     lines.append("=" * 60)
     return "\n".join(lines)
-
-
-def get_relevant_context(chat_agent: Any, config: dict[str, Any], max_messages: int = 12) -> str:
-    """Pull recent conversation context from the chat agent's memory.
-
-    This is used to explicitly pass relevant context (like the student's name)
-    to the separate study-plan agent, as required by the project spec.
-    """
-    try:
-        state = chat_agent.get_state(config)
-    except Exception:
-        return "(No prior context available.)"
-
-    values = getattr(state, "values", None) or {}
-    messages = values.get("messages", [])
-    if not messages:
-        return "(No prior context available.)"
-
-    # Take the most recent messages and keep only user/assistant text.
-    recent = messages[-max_messages:]
-    lines: list[str] = []
-    for msg in recent:
-        if isinstance(msg, HumanMessage):
-            content = _content_to_text(msg.content)
-            if content:
-                lines.append(f"Student: {content}")
-        elif isinstance(msg, AIMessage):
-            # Skip tool-call-only assistant messages; include text replies.
-            content = _content_to_text(msg.content)
-            if content and not getattr(msg, "tool_calls", None):
-                lines.append(f"Assistant: {content}")
-        elif isinstance(msg, ToolMessage):
-            # Tool outputs can be useful context, but keep them short.
-            content = _content_to_text(msg.content)
-            if content:
-                trimmed = content if len(content) <= 300 else content[:297] + "..."
-                lines.append(f"Tool result: {trimmed}")
-
-    if not lines:
-        return "(No prior context available.)"
-
-    return "\n".join(lines)
-
-
-def _content_to_text(content: Any) -> str:
-    """Convert message content (str or list of blocks) to plain text."""
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, str):
-                parts.append(block)
-            elif isinstance(block, dict) and block.get("type") == "text":
-                parts.append(str(block.get("text", "")))
-        return "\n".join(p for p in parts if p.strip()).strip()
-    return ""
 
 
 def handle_plan(
@@ -195,26 +133,7 @@ def handle_plan(
     plan_config = make_thread_config(f"plan-{uuid.uuid4().hex[:8]}")
 
     # Build an explicit request that includes context from the chat session.
-    request_parts = [
-        "Create a structured study plan for this student request.",
-        f"Subject: {subject}",
-    ]
-    if duration_days is not None:
-        request_parts.append(f"Duration: {duration_days} day(s)")
-    if hours_per_day is not None:
-        request_parts.append(f"Time available: {hours_per_day:g} hour(s) per day")
-    if constraints:
-        request_parts.append(f"Constraints/preferences: {constraints}")
-    request_parts.append("")
-    request_parts.append("Relevant context from the chat session (use this to personalize the plan, e.g., student name):")
-    request_parts.append(context)
-    request_parts.append("")
-    request_parts.append(
-        "Requirements: session hours must sum to total_hours; session days must be within duration_days; "
-        "respect the stated time constraints. If you made assumptions, list them in tips."
-    )
-
-    request = "\n".join(request_parts)
+    request = build_plan_request(subject, duration_days, hours_per_day, constraints, context)
 
     try:
         result = plan_agent.invoke(
