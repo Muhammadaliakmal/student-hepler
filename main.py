@@ -194,7 +194,7 @@ def main() -> None:
         settings = get_settings()
     except ValueError as exc:
         print(f"Configuration error: {exc}")
-        print("See .env.example for the required settings.")
+        print("Set OPENAI_API_KEY in .env or in your environment.")
         return
     except Exception as exc:
         print(f"Unexpected configuration error: {exc}")

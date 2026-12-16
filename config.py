@@ -38,7 +38,7 @@ def get_settings() -> Settings:
     if not api_key or api_key == "your_api_key_here":
         raise ValueError(
             "OPENAI_API_KEY is missing. "
-            "Copy .env.example to .env and set a real API key."
+            "Set a real API key in .env or in your environment."
         )
 
     if not model_name:

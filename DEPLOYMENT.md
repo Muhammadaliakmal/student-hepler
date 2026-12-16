@@ -3,7 +3,8 @@
 The FastAPI backend can be deployed on Vercel. The Streamlit interface requires
 a persistent Python process and must be hosted separately, for example on
 [Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy).
-Vercel uses the FastAPI entry point configured in `pyproject.toml`.
+Vercel uses the FastAPI entry point in `app.py` and installs dependencies from
+`requirements.txt`.
 
 ## Backend on Vercel
 

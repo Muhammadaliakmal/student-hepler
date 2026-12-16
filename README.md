@@ -65,7 +65,6 @@ student-helper-agent/
 ├── schemas.py             # Pydantic StudyPlan models
 ├── config.py              # .env/settings loading
 ├── requirements.txt       # Python dependencies
-├── .env.example           # Environment variable template
 ├── .streamlit/
 │   └── secrets.toml.example # Streamlit secrets template
 ├── .gitignore             # Keeps secrets/caches out of git
@@ -114,17 +113,7 @@ pip install -r requirements.txt
 
 Copy the example file and add your API key:
 
-**Windows (PowerShell):**
-```powershell
-Copy-Item .env.example .env
-```
-
-**macOS / Linux:**
-```bash
-cp .env.example .env
-```
-
-Then edit `.env`:
+Create a file named `.env` in the project folder and add:
 
 ```dotenv
 OPENAI_API_KEY=your_real_api_key_here
@@ -321,7 +310,7 @@ Replace these with real course schedules/definitions before real use.
 
 ## Troubleshooting
 
-- **`OPENAI_API_KEY is missing`**: copy `.env.example` to `.env` and set a real key.
+- **`OPENAI_API_KEY is missing`**: set a real key in `.env` or in your environment.
 - **Model not found / no access**: change `MODEL_NAME` in `.env` to a model your account supports.
 - **Dependency errors**: make sure your virtual environment is activated, then rerun `pip install -r requirements.txt`.
 - **Network/provider errors**: check your internet connection and API provider status.
