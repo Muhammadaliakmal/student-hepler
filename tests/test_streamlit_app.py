@@ -94,3 +94,45 @@ def test_streamlit_app_renders_without_calling_the_model(monkeypatch) -> None:
     assert app.title[0].value == "Student Helper Agent"
     assert app.chat_input[0].placeholder.startswith("Ask about schedules")
     assert any("When is the LangChain class?" in option for option in app.pills[0].options)
+
+
+def test_chat_uses_backend_and_new_conversation_resets_session(monkeypatch) -> None:
+    import httpx
+
+    calls = []
+
+    def post(url, json=None, headers=None, timeout=None):
+        calls.append((url, json, headers))
+        body = {"session_id": "test-session"} if url.endswith("/session") else {
+            "answer": "Hello student", "tools": ["define_term"]
+        }
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setenv("BACKEND_API_KEY", "test-backend-key")
+    app = AppTest.from_file(APP_FILE, default_timeout=120).run()
+    app.chat_input[0].set_value("What is RAG?").run()
+
+    assert not app.exception
+    assert calls[1][1] == {"session_id": "test-session", "message": "What is RAG?"}
+    assert calls[0][2] == {"Authorization": "Bearer test-backend-key"}
+    assert any(element.value == "Hello student" for element in app.markdown)
+    app.button(key="new_conversation").click().run()
+    assert app.session_state["session_id"] is None
+    assert app.session_state["messages"] == []
+
+
+def test_expired_session_gives_recovery_instructions(monkeypatch) -> None:
+    import httpx
+
+    def post(url, json=None, headers=None, timeout=None):
+        if url.endswith("/session"):
+            return httpx.Response(200, json={"session_id": "test-session"}, request=httpx.Request("POST", url))
+        return httpx.Response(404, json={"detail": "private detail"}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    app = AppTest.from_file(APP_FILE, default_timeout=120).run()
+    app.chat_input[0].set_value("Hi").run()
+    assert not app.exception
+    assert app.session_state["session_id"] is None
+    assert any("session expired" in element.value for element in app.markdown)

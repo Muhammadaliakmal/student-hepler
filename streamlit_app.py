@@ -3,9 +3,8 @@
 Run locally:
     streamlit run streamlit_app.py
 
-The chat, memory, tools, and structured study plans are the same code the CLI
-uses; this file only adds a browser interface. On Streamlit Community Cloud,
-add ``OPENAI_API_KEY`` and ``MODEL_NAME`` in the app's Secrets settings.
+The interface calls the FastAPI backend, which holds the API key and agents.
+Set BACKEND_URL when the backend is not running on localhost port 8000.
 """
 
 from __future__ import annotations
@@ -14,18 +13,10 @@ import json
 import os
 import uuid
 
+import httpx
 import streamlit as st
 
-from agent import (
-    build_chat_agent,
-    build_checkpointer,
-    build_study_plan_agent,
-    extract_text_response,
-    make_thread_config,
-)
-from config import get_settings
-from conversation import collect_turn_tool_calls, get_relevant_context, new_thread_id
-from plan_helpers import build_plan_request, format_plan_markdown
+from plan_helpers import format_plan_markdown
 from schemas import StudyPlan
 
 st.set_page_config(
@@ -42,72 +33,55 @@ SUGGESTIONS = {
 }
 
 
-def apply_streamlit_secrets() -> None:
-    """Bridge Streamlit Cloud secrets into environment variables.
-
-    Local runs keep using ``.env``; deployment uses the Secrets editor. Real
-    environment variables win, so a developer can override either source.
-    """
-    for name in ("OPENAI_API_KEY", "MODEL_NAME"):
-        if os.getenv(name):
-            continue
-        try:
-            value = st.secrets.get(name)
-        except Exception:  # no secrets configured for this run
-            continue
-        if value:
-            os.environ[name] = str(value)
+def backend_url() -> str:
+    """Return the configured backend address, defaulting to local development."""
+    try:
+        configured = st.secrets.get("BACKEND_URL", "")
+    except Exception:
+        configured = ""
+    return (os.getenv("BACKEND_URL") or str(configured) or "http://127.0.0.1:8000").rstrip("/")
 
 
-@st.cache_resource(show_spinner=False)
-def load_agents(model_name: str):
-    """Build one shared chat agent and plan agent per model configuration."""
-    checkpointer = build_checkpointer()
-    chat_agent = build_chat_agent(checkpointer=checkpointer, model_name=model_name)
-    plan_agent = build_study_plan_agent(model_name=model_name)
-    return chat_agent, plan_agent
+def backend_post(path: str, payload: dict | None = None) -> dict:
+    """Send a request to the backend without exposing internal error details."""
+    try:
+        secret = st.secrets.get("BACKEND_API_KEY", "")
+    except Exception:
+        secret = ""
+    key = os.getenv("BACKEND_API_KEY") or str(secret)
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        response = httpx.post(f"{backend_url()}{path}", json=payload, headers=headers, timeout=120.0)
+        if response.status_code == 404 and path != "/session":
+            st.session_state.session_id = None
+            raise RuntimeError("Your session expired. Select New conversation and try again.")
+        if response.status_code == 422:
+            raise RuntimeError("Please check your input and try again. Chat messages must be 4,000 characters or fewer.")
+        if response.status_code == 400:
+            raise RuntimeError("The request could not be processed. Please check your input and try again.")
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict):
+            raise ValueError("Invalid backend response")
+        return result
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RuntimeError("Could not complete the request. Check that the backend is running and try again.") from exc
+
+
+def session_id() -> str:
+    if not st.session_state.session_id:
+        token = backend_post("/session").get("session_id")
+        if not isinstance(token, str) or not token:
+            raise RuntimeError("The backend returned an invalid session. Please try again.")
+        st.session_state.session_id = token
+    return st.session_state.session_id
 
 
 def reset_chat() -> None:
     """Start a fresh conversation with its own memory thread."""
-    st.session_state.thread_id = new_thread_id()
+    st.session_state.session_id = None
     st.session_state.messages = []
     st.session_state.plan = None
-
-
-def message_count(agent, config: dict) -> int:
-    """Return how many messages the thread holds before the next turn."""
-    try:
-        state = agent.get_state(config)
-        return len((getattr(state, "values", None) or {}).get("messages", []))
-    except Exception:
-        return 0
-
-
-def generate_plan(chat_agent, plan_agent, config: dict, subject: str, days: int, hours: float, constraints: str) -> StudyPlan:
-    """Run the structured plan agent and return a validated StudyPlan."""
-    context = get_relevant_context(chat_agent, config)
-    request = build_plan_request(subject, days, hours, constraints, context)
-    result = plan_agent.invoke(
-        {"messages": [{"role": "user", "content": request}]},
-        config=make_thread_config(f"plan-{uuid.uuid4().hex[:8]}"),
-    )
-
-    plan = result.get("structured_response")
-    if isinstance(plan, dict):
-        plan = StudyPlan.model_validate(plan)
-    if not isinstance(plan, StudyPlan):
-        raise ValueError("The model did not return a structured StudyPlan.")
-    return StudyPlan.model_validate(plan.model_dump())
-
-
-def chat_error_text(exc: Exception) -> str:
-    """Friendly provider-error text that never shows a traceback."""
-    return (
-        "Sorry, I couldn't reach the model right now.\n\n"
-        f"Details: {exc}\n\n"
-        "Check the API key, `MODEL_NAME`, and model access in your secrets."
-    )
 
 
 def plan_filename(subject: str) -> str:
@@ -140,29 +114,12 @@ def render_message(message: dict) -> None:
             st.caption("Tools used: " + ", ".join(f"`{name}`" for name in tools))
 
 
-apply_streamlit_secrets()
-
-try:
-    settings = get_settings()
-except ValueError as exc:
-    st.error(str(exc), title="Configuration needed")
-    st.info(
-        "Locally, copy `.env.example` to `.env` and set the key. "
-        "On Streamlit Community Cloud, add `OPENAI_API_KEY` and `MODEL_NAME` "
-        "under app settings → Secrets."
-    )
-    st.stop()
-
-st.session_state.setdefault("thread_id", new_thread_id())
+st.session_state.setdefault("session_id", None)
 st.session_state.setdefault("messages", [])
 st.session_state.setdefault("plan", None)
 
-chat_agent, plan_agent = load_agents(settings.model_name)
-chat_config = make_thread_config(st.session_state.thread_id)
-
 with st.sidebar:
     st.header("Session")
-    st.caption(f"Model: `{settings.model_name}`")
     st.button(
         "New conversation",
         icon=":material/refresh:",
@@ -170,7 +127,7 @@ with st.sidebar:
         on_click=reset_chat,
         key="new_conversation",
     )
-    st.caption("Memory is temporary: it lives in this browser session and is lost on reset or restart.")
+    st.caption("Start a new conversation whenever you want a fresh chat.")
 
     st.divider()
     st.subheader("Study plan")
@@ -195,35 +152,30 @@ with st.sidebar:
         else:
             with st.spinner("Building your plan…"):
                 try:
-                    study_plan = generate_plan(
-                        chat_agent,
-                        plan_agent,
-                        chat_config,
-                        plan_subject.strip(),
-                        int(plan_days),
-                        float(plan_hours),
-                        plan_constraints.strip(),
-                    )
-                except Exception as exc:
-                    st.error(f"Couldn't create the plan: {exc}")
+                    study_plan = StudyPlan.model_validate(backend_post("/plan", {
+                        "session_id": session_id(), "subject": plan_subject.strip(),
+                        "days": int(plan_days), "hours": float(plan_hours),
+                        "constraints": plan_constraints.strip(),
+                    }))
+                except RuntimeError as exc:
+                    st.error(str(exc))
+                except ValueError:
+                    st.error("The backend returned an invalid plan. Please try again.")
                 else:
                     st.session_state.plan = study_plan.model_dump()
                     st.success("Plan ready.")
 
     st.divider()
-    st.caption("Sample data only: schedules and glossary terms come from `tools.py`.")
+    st.caption("Class schedules and glossary definitions are sample data.")
 
 st.title("Student Helper Agent")
-st.caption(
-    "Ask about class times, AI terms, or study hours. "
-    "Use the sidebar to build a structured study plan."
-)
+st.caption("Ask a question below, or use the sidebar to make a study plan.")
 
 if st.session_state.plan is not None:
     try:
         render_plan(StudyPlan.model_validate(st.session_state.plan))
-    except Exception as exc:
-        st.error(f"The saved plan is no longer valid: {exc}")
+    except ValueError:
+        st.error("The saved plan is no longer valid. Please create a new one.")
 
 for stored_message in st.session_state.messages:
     render_message(stored_message)
@@ -252,24 +204,18 @@ if prompt:
     st.session_state.messages.append(user_message)
     render_message(user_message)
 
-    start_index = message_count(chat_agent, chat_config)
     with st.chat_message("assistant"):
         with st.spinner("Thinking…"):
             try:
-                result = chat_agent.invoke(
-                    {"messages": [{"role": "user", "content": prompt}]},
-                    config=chat_config,
-                )
-            except Exception as exc:
-                answer = chat_error_text(exc)
+                result = backend_post("/chat", {"session_id": session_id(), "message": prompt})
+                if not isinstance(result.get("answer"), str) or not isinstance(result.get("tools", []), list):
+                    raise RuntimeError("The backend returned an invalid response. Please try again.")
+            except RuntimeError as exc:
+                answer = str(exc)
                 tools: list[str] = []
             else:
-                answer = extract_text_response(result)
-                tools = list(
-                    dict.fromkeys(
-                        collect_turn_tool_calls(result.get("messages", []), start_index)
-                    )
-                )
+                answer = result["answer"]
+                tools = result.get("tools", [])
 
         st.markdown(answer)
         if tools:
